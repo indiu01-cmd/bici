@@ -3,31 +3,55 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bici con vídeo</title>
+<title>Mi bici</title>
 <style>
 :root{color-scheme:dark}
-body{margin:0 auto;max-width:900px;padding:10px;background:#101418;color:#eef2f5;font:18px/1.4 system-ui,sans-serif}
-#box{aspect-ratio:16/9}#box>*{width:100%;height:100%}
-button,input[type=text]{box-sizing:border-box;font:inherit;width:100%;min-height:52px;border-radius:12px;border:2px solid #46c2b3;background:#1b242b;color:inherit;margin:5px 0;padding:8px}
+*{box-sizing:border-box}
+body{margin:0;background:#0d1216;color:#eef2f5;font:18px/1.4 system-ui,sans-serif}
+.page{max-width:560px;margin:auto;padding:16px}
+button,input{font:inherit;width:100%;min-height:52px;border-radius:12px;border:2px solid #46c2b3;background:#1b242b;color:inherit;margin:5px 0;padding:8px}
 button.main{background:#46c2b3;color:#06201e;font-weight:700}
-input[type=range]{width:100%;height:56px;accent-color:#46c2b3}
-.big{font-size:2.6rem;font-weight:800;text-align:center;margin:6px 0}
-.row{display:flex;gap:8px}
-.mute{color:#9fb0bb;font-size:.95rem;text-align:center}
+.vid{display:flex;gap:10px;align-items:center;text-align:left}
+.vid img{width:130px;border-radius:8px}
+#train{position:fixed;inset:0;background:#000}
+#box,#box iframe{width:100%;height:100%;border:0}
+.side{position:absolute;top:6px;bottom:6px;width:108px;display:flex;flex-direction:column;gap:5px}
+.side button{flex:1;min-height:0;margin:0;padding:2px;font-size:15px;background:rgba(13,18,22,.7);line-height:1.1}
+.side button.sel{background:#46c2b3;color:#06201e;font-weight:800}
+#left{left:6px}#right{right:6px;bottom:64px}
+#info{position:absolute;top:6px;left:50%;transform:translateX(-50%);background:rgba(13,18,22,.75);border-radius:10px;padding:4px 12px;white-space:nowrap;font-size:16px}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
-<div id="box"><div id="player"></div></div>
-<p class="big" id="now">0.0°</p>
-<input type="range" id="grade" min="-3" max="6" step="0.1" value="0" aria-label="Inclinación">
-<p class="mute" id="msg">Para grabar: pulsa "Grabar", mira el vídeo y mueve la barra cuando cambie la inclinación.</p>
-<div class="row"><button id="rec">Grabar</button><button id="ride" class="main">Pedalear</button></div>
-<button id="connect">Conectar bici</button>
-<div class="row"><button id="minus">Más suave</button><button id="plus">Más fuerte</button></div>
-<button id="stop">Parar</button>
-<div class="row"><button id="undo">Borrar último punto</button><button id="clear">Borrar todo</button></div>
-<input type="text" id="url" placeholder="Pegar enlace de otro vídeo">
-<button id="load">Cargar vídeo</button>
+<main class="page" id="home">
+  <h2>Elige un vídeo</h2>
+  <button id="connect" class="main">Conectar bici</button>
+  <p id="msg"></p>
+  <div id="list"></div>
+  <input id="url" placeholder="Pegar enlace de otro vídeo">
+  <input id="name" placeholder="Ponle un nombre">
+  <button id="add">Añadir a la lista</button>
+  <p id="history"></p>
+</main>
+
+<section id="train" hidden>
+  <div id="box"></div>
+  <div id="info">Pulsa Empezar</div>
+  <div class="side" id="left">
+    <button id="play">Empezar</button>
+    <button id="pause">Pausa</button>
+    <button id="stop">Parar</button>
+    <button id="connect2">Conectar bici</button>
+  </div>
+  <div class="side" id="right"></div>
+</section>
+
+<main class="page" id="done" hidden>
+  <h2>Resumen</h2>
+  <p id="summary"></p>
+  <button id="save" class="main">Guardar</button>
+</main>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -35,23 +59,13 @@ const store = {
   get(k,d){ try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } },
   set(k,v){ try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
 };
-let video = store.get("video","gvqh6tZgMjg");
-let points = store.get("p-"+video, []);   // cada punto: [segundo, grados]
-let player, mode = "", offset = 0, sent = null, control = null, sure = false, lock;
+const LEVELS = [["Bajada",1],["Llano",8],["Subidita",12],["Subida",18],["Subidón",24],["Paredón",32]];
+let videos = store.get("videos", [["gvqh6tZgMjg","Mi primer vídeo"]]);
+let control, sent, player, current, level = 8, secs = 0, running = false, lock;
+let dist = null, kcal = null, dist0 = null, kcal0 = null;
 let queue = Promise.resolve();
 
-window.onYouTubeIframeAPIReady = () => {
-  player = new YT.Player("player", { videoId: video, playerVars: { playsinline: 1, rel: 0 } });
-};
-const say = t => $("msg").textContent = t;
-const save = () => store.set("p-"+video, points);
-const time = () => player?.getCurrentTime?.() ?? 0;
-
-// 0 grados = nivel 8, y cada grado son 2 niveles
-function levelFor(g){ return Math.max(1, Math.min(32, Math.round(8 + 2*g) + offset)); }
-function show(g){
-  $("now").textContent = `${g.toFixed(1)}°  →  nivel ${levelFor(g)}`;
-}
+const say = t => { $("msg").textContent = t; if (!$("train").hidden) $("info").textContent = t; };
 function setLevel(n){
   if (!control || n === sent) return;
   sent = n;
@@ -60,66 +74,105 @@ function setLevel(n){
     .catch(e => { sent = null; say("Error con la bici: " + e.message); });
 }
 
-$("grade").oninput = () => show(+$("grade").value);
-$("grade").onchange = () => {
-  if (mode !== "rec") return;
-  const t = time();
-  points = points.filter(p => Math.abs(p[0]-t) > 2);
-  points.push([t, +$("grade").value]);
-  points.sort((a,b) => a[0]-b[0]);
-  save(); say(`Grabando. Puntos guardados: ${points.length}`);
-};
-
-setInterval(() => {
-  if (mode !== "ride" || player?.getPlayerState?.() !== 1) return;
-  const t = time();
-  const p = points.filter(x => x[0] <= t).pop();
-  const g = p ? p[1] : 0;
-  $("grade").value = g; show(g); setLevel(levelFor(g));
-}, 500);
-
-async function start(m){
-  mode = m; player?.playVideo?.();
-  try { lock = await navigator.wakeLock.request("screen"); } catch {}
+// Distancia y calorías, formato estándar FTMS
+function read(d){
+  const f = d.getUint16(0,true);
+  let i = 2;
+  if (!(f & 1)) i += 2;
+  for (const bit of [2,4,8]) if (f & bit) i += 2;
+  if (f & 16) { dist = d.getUint16(i,true) + d.getUint8(i+2)*65536; i += 3; }
+  for (const bit of [32,64,128]) if (f & bit) i += 2;
+  if (f & 256) kcal = d.getUint16(i,true);
+  if (dist0 === null) dist0 = dist;
+  if (kcal0 === null) kcal0 = kcal;
 }
-$("rec").onclick = () => { start("rec"); say(`Grabando. Puntos guardados: ${points.length}`); };
-$("ride").onclick = () => {
-  if (!control) return say("Primero conecta la bici.");
-  if (!points.length) return say("Primero graba las inclinaciones de este vídeo.");
-  sent = null; start("ride"); say("A pedalear.");
-};
-$("stop").onclick = () => { mode = ""; player?.pauseVideo?.(); setLevel(5); lock?.release().catch(()=>{}); say("Parado."); };
-$("minus").onclick = () => { offset--; show(+$("grade").value); };
-$("plus").onclick = () => { offset++; show(+$("grade").value); };
-$("undo").onclick = () => {
-  const t = time(), before = points.filter(p => p[0] <= t).pop();
-  if (before) points.splice(points.indexOf(before), 1);
-  save(); say(`Puntos guardados: ${points.length}`);
-};
-$("clear").onclick = () => {
-  if (!sure) { sure = true; say("Pulsa otra vez \"Borrar todo\" para confirmar."); setTimeout(() => sure = false, 4000); return; }
-  points = []; save(); sure = false; say("Grabación borrada.");
-};
-$("load").onclick = () => {
-  const m = $("url").value.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);
-  if (!m) return say("No reconozco ese enlace.");
-  video = m[1]; store.set("video", video); points = store.get("p-"+video, []); mode = "";
-  player?.cueVideoById?.(video); say(`Vídeo cargado. Puntos guardados: ${points.length}`);
-};
 
-$("connect").onclick = async () => {
+async function connect(){
   try {
     const device = await navigator.bluetooth.requestDevice({ filters:[{services:[0x1826]},{namePrefix:"SPAX"}], optionalServices:[0x1826] });
-    device.addEventListener("gattserverdisconnected", () => { control = null; sent = null; say("Se perdió la conexión. Pulsa Conectar bici."); });
+    device.addEventListener("gattserverdisconnected", () => { control = null; say("Se perdió la conexión con la bici."); });
     const service = await (await device.gatt.connect()).getPrimaryService(0x1826);
     const point = await service.getCharacteristic(0x2AD9);
     await point.startNotifications();
     await point.writeValueWithResponse(new Uint8Array([0]));
-    control = point; queue = Promise.resolve(); sent = null;
+    const data = await service.getCharacteristic(0x2AD2);
+    data.addEventListener("characteristicvaluechanged", e => read(e.target.value));
+    await data.startNotifications();
+    control = point; sent = null; queue = Promise.resolve();
     say("Bici conectada.");
+    if (running) setLevel(level);
   } catch (e) { say("No se pudo conectar: " + e.message); }
+}
+$("connect").onclick = $("connect2").onclick = connect;
+
+function draw(){
+  $("list").textContent = "";
+  for (const [id,name] of videos) {
+    const b = document.createElement("button"), img = new Image(), s = document.createElement("span");
+    b.className = "vid"; img.src = `https://img.youtube.com/vi/${id}/mqdefault.jpg`; img.alt = ""; s.textContent = name;
+    b.append(img, s); b.onclick = () => open(id, name); $("list").append(b);
+  }
+  const h = store.get("log2",[]).slice(-5).reverse();
+  $("history").innerText = h.length ? "Últimos entrenamientos:\n" + h.join("\n") : "";
+}
+$("add").onclick = () => {
+  const m = $("url").value.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);
+  if (!m) return say("No reconozco ese enlace.");
+  videos.push([m[1], $("name").value || "Vídeo " + (videos.length+1)]);
+  store.set("videos", videos); $("url").value = $("name").value = ""; say("Añadido."); draw();
 };
-show(0);
+
+function choose(n){
+  level = n;
+  [...$("right").children].forEach(b => b.classList.toggle("sel", +b.dataset.n === n));
+  if (running) setLevel(n);
+}
+for (const [name,n] of LEVELS) {
+  const b = document.createElement("button");
+  b.dataset.n = n; b.innerHTML = `${name}<br><small>${n}</small>`; b.onclick = () => choose(n);
+  $("right").append(b);
+}
+
+async function open(id, name){
+  if (!window.YT?.Player) return say("YouTube aún está cargando. Prueba en unos segundos.");
+  current = name; secs = 0; running = false; dist0 = dist; kcal0 = kcal;
+  $("home").hidden = true; $("train").hidden = false; $("info").textContent = control ? "Pulsa Empezar" : "Falta conectar la bici";
+  try { await $("train").requestFullscreen(); await screen.orientation.lock("landscape"); } catch {}
+  const el = document.createElement("div"); $("box").replaceChildren(el);
+  player = new YT.Player(el, { videoId:id, playerVars:{ playsinline:1, controls:0, fs:0, rel:0 },
+    events:{ onStateChange: e => { if (e.data === 0) finish(); } } });
+  choose(8);
+}
+$("play").onclick = async () => {
+  player?.playVideo?.(); running = true; sent = null; setLevel(level);
+  try { lock = await navigator.wakeLock.request("screen"); } catch {}
+};
+$("pause").onclick = () => { player?.pauseVideo?.(); running = false; setLevel(1); $("info").textContent = "En pausa. Pulsa Empezar"; };
+$("stop").onclick = finish;
+
+const clock = () => `${Math.floor(secs/60)}:${String(secs%60).padStart(2,"0")}`;
+const totals = () => [clock() + " min",
+  dist !== null && dist0 !== null ? ((dist-dist0)/1000).toFixed(2) + " km" : "",
+  kcal !== null && kcal0 !== null ? (kcal-kcal0) + " kcal" : ""].filter(Boolean).join(", ");
+setInterval(() => {
+  if (!running) return;
+  secs++; $("info").textContent = `Nivel ${level}  ·  ${totals()}`;
+}, 1000);
+
+function finish(){
+  if ($("train").hidden) return;
+  running = false; setLevel(1); player?.destroy?.(); player = null; lock?.release().catch(()=>{});
+  if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+  $("train").hidden = true; $("done").hidden = false;
+  $("summary").textContent = `${current}: ${totals()}`;
+}
+$("save").onclick = () => {
+  const log = store.get("log2",[]);
+  log.push(`${new Date().toLocaleDateString("es")} · ${$("summary").textContent}`);
+  store.set("log2", log); draw();
+  $("done").hidden = true; $("home").hidden = false; say("Guardado.");
+};
+draw();
 </script>
 <script src="https://www.youtube.com/iframe_api"></script>
 </body>
